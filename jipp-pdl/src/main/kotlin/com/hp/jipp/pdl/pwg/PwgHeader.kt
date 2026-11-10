@@ -40,6 +40,7 @@ data class PwgHeader(
     val width: Int,
     /** Full-bleed page height in pixels. */
     val height: Int,
+    /** Number of bits per color component; must be greater than zero. */
     val bitsPerColor: Int,
     val bitsPerPixel: Int,
     val colorOrder: ColorOrder = ColorOrder.Chunky,
@@ -65,6 +66,10 @@ data class PwgHeader(
     val renderingIntent: String = "",
     val pageSizeName: String = ""
 ) {
+    init {
+        require(bitsPerColor > 0) { "bitsPerColor must be greater than zero: $bitsPerColor" }
+    }
+
     /** Number of bytes per line, always based on [width] and [bitsPerPixel]. */
     val bytesPerLine: Int = ((bitsPerPixel * width + 7) / 8)
 
@@ -363,7 +368,9 @@ data class PwgHeader(
                     tumble = readInt().toBoolean(),
                     width = readInt(),
                     height = readInt().also { skip(4) },
-                    bitsPerColor = readInt(),
+                    bitsPerColor = readInt().also {
+                        if (it <= 0) throw IOException("bitsPerColor must be greater than zero: $it")
+                    },
                     bitsPerPixel = readInt().also {
                         skip(4) // bytesPerLine (ignore)
                     },
