@@ -205,7 +205,7 @@ class PackBits(
             if (control == MAX_GROUP) {
                 // Clear to end of line, fill with 0xFF (white) like CUPS does for common color spaces
                 val remaining = lineSizeBytes - pixels.size()
-                // write remaining bytes with 0xFF
+                // write remaining bytes with
                 repeat(remaining) { pixels.write(WHITE_FILL) }
                 break
             } else if (control < MAX_GROUP) {
