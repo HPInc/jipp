@@ -1,4 +1,4 @@
-// © Copyright 2018 - 2025 HP Development Company, L.P.
+// © Copyright 2018 - 2026 HP Development Company, L.P.
 // SPDX-License-Identifier: MIT
 
 package com.hp.jipp.pdl.pwg
@@ -206,8 +206,7 @@ class PackBits(
                 // Clear to end of line, fill with 0xFF (white) like CUPS does for common color spaces
                 val remaining = lineSizeBytes - pixels.size()
                 // write remaining bytes with 0xFF
-                val fill = 0xFF
-                repeat(remaining) { pixels.write(fill) }
+                repeat(remaining) { pixels.write(WHITE_FILL) }
                 break
             } else if (control < MAX_GROUP) {
                 bytes.read(pixel)
@@ -234,5 +233,6 @@ class PackBits(
         private const val MAX_GROUP = 128
         private const val MAX_LINE_REPEAT = 256
         private const val NON_REPEAT_SUBTRACT_FROM = 257
+        private const val WHITE_FILL = 0xFF
     }
 }
