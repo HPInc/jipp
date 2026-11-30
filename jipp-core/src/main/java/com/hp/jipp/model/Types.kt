@@ -661,7 +661,7 @@ object Types {
      * "finishings-col-default" type as defined in:
      * [PWG5100.1-2022](https://ftp.pwg.org/pub/pwg/candidates/cs-ippfinishings30-20220527-5100.1.pdf).
      */
-    @JvmField val finishingsColDefault = AttributeCollection.Type("finishings-col-default", FinishingsCol)
+    @JvmField val finishingsColDefault = AttributeCollection.SetType("finishings-col-default", FinishingsCol)
     /**
      * "finishings-col-ready" type as defined in:
      * [PWG5100.1-2022](https://ftp.pwg.org/pub/pwg/candidates/cs-ippfinishings30-20220527-5100.1.pdf).
