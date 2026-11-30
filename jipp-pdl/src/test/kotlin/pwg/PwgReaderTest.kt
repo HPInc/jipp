@@ -26,9 +26,76 @@ import util.PageUtil.fakePage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Locale
 
+private const val BITS_PER_COLOR_OFFSET = 384
+
 class PwgReaderTest {
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `header rejects zero bits per color`() {
+        PwgHeader(
+            hwResolutionX = 300,
+            hwResolutionY = 300,
+            width = 8,
+            height = 1,
+            bitsPerColor = 0,
+            bitsPerPixel = BITS_PER_BYTE,
+            colorSpace = PwgHeader.ColorSpace.Sgray
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `header rejects negative bits per color`() {
+        PwgHeader(
+            hwResolutionX = 300,
+            hwResolutionY = 300,
+            width = 8,
+            height = 1,
+            bitsPerColor = -1,
+            bitsPerPixel = BITS_PER_BYTE,
+            colorSpace = PwgHeader.ColorSpace.Sgray
+        )
+    }
+
+    @Test fun `read rejects non-positive bits per color`() {
+        listOf(0, -1).forEach { bitsPerColor ->
+            try {
+                PwgHeader.read(ByteArrayInputStream(headerBytesWithBitsPerColor(bitsPerColor)))
+                fail("Should have thrown for bitsPerColor=$bitsPerColor")
+            } catch (e: IOException) {
+                // As anticipated
+            }
+        }
+    }
+
+    @Test fun `readDocument rejects zero bits per color`() {
+        val document = PwgWriter.MAGIC_NUMBER + headerBytesWithBitsPerColor(0)
+        try {
+            PwgReader(ByteArrayInputStream(document)).readDocument()
+            fail("Should have thrown")
+        } catch (e: IOException) {
+            // As anticipated
+        }
+    }
+
+    /** Return valid header bytes with the bitsPerColor field (at offset 384) overwritten. */
+    private fun headerBytesWithBitsPerColor(bitsPerColor: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        PwgHeader(
+            hwResolutionX = 300,
+            hwResolutionY = 300,
+            width = 8,
+            height = 1,
+            bitsPerColor = BITS_PER_BYTE,
+            bitsPerPixel = BITS_PER_BYTE,
+            colorSpace = PwgHeader.ColorSpace.Sgray
+        ).write(output)
+        return output.toByteArray().also {
+            ByteBuffer.wrap(it).putInt(BITS_PER_COLOR_OFFSET, bitsPerColor)
+        }
+    }
 
     @Ignore // To use this drop a document into "resources" and comment out this line
     @Test fun `read from disk`() {
