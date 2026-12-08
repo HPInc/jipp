@@ -104,6 +104,10 @@ class PwgReaderTest {
 
         val page = PwgReader(ByteArrayInputStream(output.toByteArray())).readDocument().first()
         assertEquals(width, page.widthPixels)
+
+        // Rendering zero lines must not allocate a decoded line buffer
+        page.render(0, 0, ColorSpace.Grayscale, ByteArray(0))
+        page.render(0, 0, ColorSpace.Rgb, ByteArray(0))
     }
 
     @Test fun `group exceeding the line is rejected before it is written`() {

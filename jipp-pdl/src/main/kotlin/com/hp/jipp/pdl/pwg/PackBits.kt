@@ -197,7 +197,8 @@ class PackBits(
      */
     internal fun decodeLines(inputBytes: InputStream, lines: Int, onLine: ((ByteArray) -> Unit)?) {
         val lineSize = lineSize()
-        val line = onLine?.let { ByteArray(lineSize) }
+        // Only allocate when at least one line will be decoded, so requesting no lines costs no memory
+        val line = if (onLine != null && lines > 0) ByteArray(lineSize) else null
         val pixel = ByteArray(bytesPerPixel)
         var linesWritten = 0L
         while (linesWritten < lines) {
