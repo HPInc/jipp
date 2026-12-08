@@ -30,9 +30,11 @@ abstract class RenderablePage(
      * is calculated according to the following formula:
      *
      * [widthPixels] * [colorSpace] . [ColorSpace.bytesPerPixel] * [swathHeight]
+     *
+     * @throws ArithmeticException if the size cannot be represented as an [Int]
      */
     fun renderSize(swathHeight: Int, colorSpace: ColorSpace): Int =
-        widthPixels * colorSpace.bytesPerPixel * swathHeight
+        Math.multiplyExact(Math.multiplyExact(widthPixels, colorSpace.bytesPerPixel), swathHeight)
 
     /** Return a version of this page, but rotated 180 degrees. */
     fun rotated() = let { parent ->

@@ -30,8 +30,123 @@ import java.nio.ByteBuffer
 import java.util.Locale
 
 private const val BITS_PER_COLOR_OFFSET = 384
+private const val WIDTH_OFFSET = 372
+private const val BITS_PER_PIXEL_OFFSET = 388
+private const val BYTES_PER_LINE_OFFSET = 392
+private const val VENDOR_LENGTH_OFFSET = 512
 
 class PwgReaderTest {
+
+    @Test fun `read rejects out of range vendorData length before allocating`() {
+        listOf(104_857_600, Int.MAX_VALUE, -1, PwgHeader.MAX_VENDOR_DATA_SIZE + 1).forEach { length ->
+            val bytes = headerBytes().also { ByteBuffer.wrap(it).putInt(VENDOR_LENGTH_OFFSET, length) }
+            try {
+                PwgHeader.read(ByteArrayInputStream(bytes))
+                fail("Should have thrown for vendorData length $length")
+            } catch (e: IOException) {
+                // As anticipated
+            }
+        }
+    }
+
+    @Test fun `vendorData of maximum length round trips`() {
+        val header = testHeader().copy(vendorData = ByteArray(PwgHeader.MAX_VENDOR_DATA_SIZE) { it.toByte() })
+        val output = ByteArrayOutputStream()
+        header.write(output)
+        assertEquals(PwgHeader.HEADER_SIZE, output.size())
+        assertEquals(header, PwgHeader.read(ByteArrayInputStream(output.toByteArray())))
+    }
+
+    @Test fun `read rejects bytesPerLine that does not match the spec formula`() {
+        val bytes = headerBytes().also { ByteBuffer.wrap(it).putInt(BYTES_PER_LINE_OFFSET, 9) }
+        try {
+            PwgHeader.read(ByteArrayInputStream(bytes))
+            fail("Should have thrown")
+        } catch (e: IOException) {
+            // As anticipated
+        }
+    }
+
+    @Test fun `read rejects invalid size fields`() {
+        listOf(
+            WIDTH_OFFSET to 0,
+            WIDTH_OFFSET to -1,
+            WIDTH_OFFSET to Int.MAX_VALUE, // BytesPerLine cannot be represented
+            BITS_PER_PIXEL_OFFSET to 0,
+            BITS_PER_PIXEL_OFFSET to 12, // Not a multiple of bitsPerColor (8)
+            BITS_PER_COLOR_OFFSET to 3
+        ).forEach { (offset, value) ->
+            val bytes = headerBytes().also { ByteBuffer.wrap(it).putInt(offset, value) }
+            try {
+                PwgHeader.read(ByteArrayInputStream(bytes))
+                fail("Should have thrown for $value at offset $offset")
+            } catch (e: IOException) {
+                // As anticipated
+            }
+        }
+    }
+
+    @Test fun `reading a highly compressed wide line does not decompress it`() {
+        // One 50,000,000-pixel RGB line encoded as 390,625 groups of 128 repeated pixels (1,564,301 bytes total).
+        // Reading must only validate it; decoding would need ~150MB.
+        val width = 50_000_000
+        val groups = width / 128
+        val output = ByteArrayOutputStream()
+        output.write(PwgWriter.MAGIC_NUMBER)
+        PwgHeader(
+            hwResolutionX = 300, hwResolutionY = 300, width = width, height = 1,
+            bitsPerColor = BITS_PER_BYTE, bitsPerPixel = BITS_PER_BYTE * 3, colorSpace = PwgHeader.ColorSpace.Srgb
+        ).write(output)
+        output.write(0) // Line repeat
+        val group = byteArrayOf(127, 0, 0, 0)
+        repeat(groups) { output.write(group) }
+        assertEquals(1_564_301, output.size())
+
+        val page = PwgReader(ByteArrayInputStream(output.toByteArray())).readDocument().first()
+        assertEquals(width, page.widthPixels)
+    }
+
+    @Test fun `group exceeding the line is rejected before it is written`() {
+        val output = ByteArrayOutputStream()
+        output.write(PwgWriter.MAGIC_NUMBER)
+        testHeader().write(output)
+        output.write(byteArrayOf(0, 127, 0)) // 128 pixels on an 8-pixel line
+        try {
+            PwgReader(ByteArrayInputStream(output.toByteArray())).readDocument()
+            fail("Should have thrown")
+        } catch (e: IOException) {
+            // As anticipated
+        }
+    }
+
+    @Test fun `truncated pixel data is rejected`() {
+        val output = ByteArrayOutputStream()
+        output.write(PwgWriter.MAGIC_NUMBER)
+        PwgHeader(
+            hwResolutionX = 300, hwResolutionY = 300, width = 8, height = 1,
+            bitsPerColor = BITS_PER_BYTE, bitsPerPixel = BITS_PER_BYTE * 3, colorSpace = PwgHeader.ColorSpace.Srgb
+        ).write(output)
+        output.write(byteArrayOf(0, 7, 1, 2)) // Repeat group missing its final color byte
+        try {
+            PwgReader(ByteArrayInputStream(output.toByteArray())).readDocument()
+            fail("Should have thrown")
+        } catch (e: IOException) {
+            // As anticipated
+        }
+    }
+
+    private fun testHeader() = PwgHeader(
+        hwResolutionX = 300,
+        hwResolutionY = 300,
+        width = 8,
+        height = 1,
+        bitsPerColor = BITS_PER_BYTE,
+        bitsPerPixel = BITS_PER_BYTE,
+        colorSpace = PwgHeader.ColorSpace.Sgray
+    )
+
+    private fun headerBytes(): ByteArray =
+        ByteArrayOutputStream().also { testHeader().write(it) }.toByteArray()
 
     @Test(expected = IllegalArgumentException::class)
     fun `header rejects zero bits per color`() {

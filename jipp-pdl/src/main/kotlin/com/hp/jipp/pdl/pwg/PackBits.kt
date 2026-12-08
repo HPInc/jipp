@@ -4,7 +4,6 @@
 package com.hp.jipp.pdl.pwg
 
 import com.hp.jipp.pdl.pwg.PwgSettings.Companion.BITS_PER_BYTE
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -20,15 +19,15 @@ class PackBits(
     /** Total number of pixels on each horizontal line */
     private val pixelsPerLine: Int
 ) {
+    /** Number of bytes used to encode each PackBits pixel unit. */
+    private val bytesPerPixel = ceil(bitsPerPixel.toDouble() / BITS_PER_BYTE).toInt()
+
+    /** Decoded bytes per line: TRUNCATE((BitsPerPixel * Width + 7) / 8), computed without overflow. */
+    private val bytesPerLine: Long = (bitsPerPixel.toLong() * pixelsPerLine + BITS_PER_BYTE - 1) / BITS_PER_BYTE
 
     /** Reads [inputPixels] until there are no more, writing encoded bytes to [outputBytes] */
     fun encode(inputPixels: InputStream, outputBytes: OutputStream) {
-        EncodeContext(
-            inputPixels,
-            outputBytes,
-            ceil(bitsPerPixel.toDouble() / BITS_PER_BYTE).toInt(),
-            pixelsPerLine
-        ).encode()
+        EncodeContext(inputPixels, outputBytes, bytesPerPixel, pixelsPerLine).encode()
     }
 
     /** Manage the mutable context during encoding */
@@ -181,52 +180,91 @@ class PackBits(
      * Read PackBits-encoded [inputBytes] into pixels in the OutputStream until [lines] have been reached.
      */
     fun decode(inputBytes: InputStream, outputPixels: OutputStream, lines: Int) {
-        var linesWritten = 0
+        decodeLines(inputBytes, lines) { outputPixels.write(it) }
+    }
+
+    /**
+     * Read and validate [lines] of PackBits-encoded [inputBytes] without retaining any decoded pixels, so memory
+     * use does not depend on the decoded size of the lines.
+     */
+    fun skip(inputBytes: InputStream, lines: Int) {
+        decodeLines(inputBytes, lines, null)
+    }
+
+    /**
+     * Decode [lines] from [inputBytes], passing each decoded line (including repeats) to [onLine]. The same
+     * line buffer is reused for every call. If [onLine] is null, lines are validated but not stored.
+     */
+    internal fun decodeLines(inputBytes: InputStream, lines: Int, onLine: ((ByteArray) -> Unit)?) {
+        val lineSize = lineSize()
+        val line = onLine?.let { ByteArray(lineSize) }
+        val pixel = ByteArray(bytesPerPixel)
+        var linesWritten = 0L
         while (linesWritten < lines) {
             val lineRepeat = inputBytes.read()
             if (lineRepeat == -1) throw IOException("Too few lines (read $linesWritten, expected $lines)")
-            val line: ByteArray = decodeLine(inputBytes, pixelsPerLine)
-            for (i in 0 until (lineRepeat + 1)) {
-                linesWritten++
-                outputPixels.write(line)
+            decodeLine(inputBytes, line, lineSize, pixel)
+            val count = lineRepeat + 1
+            if (onLine != null && line != null) {
+                for (i in 0 until count) onLine(line)
             }
+            linesWritten += count
         }
         if (linesWritten > lines) throw IOException("Too many lines (read $linesWritten, expected $lines)")
     }
 
-    private fun decodeLine(bytes: InputStream, pixelsPerLine: Int): ByteArray {
-        val pixels = ByteArrayOutputStream()
-        val pixel = ByteArray(ceil(bitsPerPixel.toDouble() / BITS_PER_BYTE).toInt())
-        val lineSizeBytes = ceil(pixelsPerLine * bitsPerPixel.toDouble() / BITS_PER_BYTE).toInt()
+    /** Return the decoded size of a line (BytesPerLine per PWG 5102.4), throwing if it cannot be represented. */
+    private fun lineSize(): Int {
+        if (bitsPerPixel < 0 || pixelsPerLine < 0 || bytesPerLine > Int.MAX_VALUE) {
+            throw IOException("Invalid line size for $pixelsPerLine pixels at $bitsPerPixel bits per pixel")
+        }
+        return bytesPerLine.toInt()
+    }
 
-        while (pixels.size() < lineSizeBytes) {
+    /**
+     * Decode a single line of exactly [lineSize] bytes into [line], or validate and discard it if [line] is null.
+     * Each group is checked against the remaining line length before any of its pixels are written.
+     */
+    private fun decodeLine(bytes: InputStream, line: ByteArray?, lineSize: Int, pixel: ByteArray) {
+        var pos = 0
+        while (pos < lineSize) {
             val control = bytes.read()
             if (control == -1) throw IOException("EOF before EOL")
             if (control == MAX_GROUP) {
                 // Clear to end of line, fill with 0xFF (white) like CUPS does for common color spaces
-                val remaining = lineSizeBytes - pixels.size()
-                // write remaining bytes with 0xFF
-                repeat(remaining) { pixels.write(WHITE_FILL) }
-                break
-            } else if (control < MAX_GROUP) {
-                bytes.read(pixel)
-                for (i in 0 until control + 1) {
-                    pixels.write(pixel)
-                }
-            } else {
-                // 257 - control = count of literal pixels
-                for (i in 0 until (NON_REPEAT_SUBTRACT_FROM - control)) {
-                    bytes.read(pixel)
-                    pixels.write(pixel)
-                }
+                line?.fill(WHITE_FILL.toByte(), pos, lineSize)
+                return
             }
+            val groupSize = groupCount(control).toLong() * pixel.size
+            if (pos + groupSize > lineSize) {
+                throw IOException("Line too long; ${pos + groupSize} with max $lineSize")
+            }
+            readGroup(bytes, line, pos, control, pixel)
+            pos += groupSize.toInt()
         }
-        if (pixels.size() > lineSizeBytes) {
-            throw IOException(
-                "Line too long; ${pixels.size()} with max" + " ${pixelsPerLine / bitsPerPixel * BITS_PER_BYTE}"
-            )
+    }
+
+    /** Repeating (control < 128): control + 1 copies of one pixel. Otherwise 257 - control literal pixels. */
+    private fun groupCount(control: Int) =
+        if (control < MAX_GROUP) control + 1 else NON_REPEAT_SUBTRACT_FROM - control
+
+    /** Read the pixel group described by [control] into [line] at [pos], or discard it if [line] is null. */
+    private fun readGroup(bytes: InputStream, line: ByteArray?, pos: Int, control: Int, pixel: ByteArray) {
+        val repeating = control < MAX_GROUP
+        for (i in 0 until groupCount(control)) {
+            if (i == 0 || !repeating) bytes.readFully(pixel)
+            line?.let { pixel.copyInto(it, pos + i * pixel.size) }
         }
-        return pixels.toByteArray()
+    }
+
+    /** Fill [bytes] completely from this stream, throwing if input ends first. */
+    private fun InputStream.readFully(bytes: ByteArray) {
+        var offset = 0
+        while (offset < bytes.size) {
+            val read = read(bytes, offset, bytes.size - offset)
+            if (read < 0) throw IOException("EOF before end of pixel")
+            offset += read
+        }
     }
 
     companion object {
