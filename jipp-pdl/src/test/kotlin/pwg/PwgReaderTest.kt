@@ -26,6 +26,7 @@ import util.PageUtil.fakePage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 
@@ -34,6 +35,16 @@ private const val WIDTH_OFFSET = 372
 private const val BITS_PER_PIXEL_OFFSET = 388
 private const val BYTES_PER_LINE_OFFSET = 392
 private const val VENDOR_LENGTH_OFFSET = 512
+
+private class NonMarkableInputStream(bytes: ByteArray) : InputStream() {
+    private val source = ByteArrayInputStream(bytes)
+
+    override fun read(): Int = source.read()
+
+    override fun read(bytes: ByteArray, offset: Int, length: Int): Int = source.read(bytes, offset, length)
+
+    override fun markSupported() = false
+}
 
 class PwgReaderTest {
 
@@ -173,6 +184,39 @@ class PwgReaderTest {
             ColorSpace.Rgb.converter(ColorSpace.Grayscale)(byteArrayOf(1, 2, 3), 0, it)
         }.toByteArray().single()
         rendered.forEach { assertEquals(expected, it) }
+    }
+
+    @Test fun `repeated lines replay mixed literal and repeat groups without mark support`() {
+        val encoded = byteArrayOf(
+            1, // Repeat the next line once
+            1, 0x11, // Two copies of 0x11
+            0xFE.toByte(), 0x21, 0x22, 0x23, // Three literal pixels
+            0, 0x33 // One copy of 0x33
+        )
+        val output = ByteArrayOutputStream()
+
+        PackBits(8, 6).decode(NonMarkableInputStream(encoded), output, 2)
+
+        val line = byteArrayOf(0x11, 0x11, 0x21, 0x22, 0x23, 0x33)
+        assertEquals((line + line).toList(), output.toByteArray().toList())
+    }
+
+    @Test fun `truncated repeated line without mark support throws without emitting the partial line`() {
+        val encoded = byteArrayOf(
+            1, // Repeat the next line once
+            1, 0x11, // Two copies of 0x11
+            0xFE.toByte(), 0x21, 0x22 // Literal group is missing its third pixel
+        )
+        val output = ByteArrayOutputStream()
+
+        try {
+            PackBits(8, 6).decode(NonMarkableInputStream(encoded), output, 2)
+            fail("Should have thrown")
+        } catch (e: IOException) {
+            // As anticipated
+        }
+
+        assertEquals(0, output.size())
     }
 
     @Test fun `group exceeding the line is rejected before it is written`() {
