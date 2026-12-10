@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import com.hp.jipp.pdl.ColorSpace
+import com.hp.jipp.pdl.RenderablePage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
 import org.junit.Test
 import util.PageUtil.BLACK_BYTE
 import util.PageUtil.BLUE
@@ -65,6 +67,26 @@ class PageTest {
         describe(page, ColorSpace.Rgb).also { output ->
             println("Blank page::\n$output")
             assertEquals("...............", output.split("\n")[7])
+        }
+    }
+
+    @Test
+    fun renderSizeHandlesZeroHeightBeforeMultiplyingByBytesPerPixel() {
+        val page = object : RenderablePage(1_000_000_000, 1) {
+            override fun render(
+                yOffset: Int,
+                swathHeight: Int,
+                colorSpace: ColorSpace,
+                byteArray: ByteArray
+            ) = Unit
+        }
+
+        assertEquals(0, page.renderSize(0, ColorSpace.Rgb))
+        try {
+            page.renderSize(1, ColorSpace.Rgb)
+            fail("Expected ArithmeticException")
+        } catch (e: ArithmeticException) {
+            // As anticipated
         }
     }
 }
