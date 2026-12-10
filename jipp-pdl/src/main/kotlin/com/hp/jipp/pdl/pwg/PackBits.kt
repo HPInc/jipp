@@ -181,6 +181,7 @@ class PackBits(
 
     /**
      * Read PackBits-encoded [inputBytes] into pixels in the OutputStream until [lines] have been reached.
+     * If decoding fails, [outputPixels] may contain partial output; discard it rather than using it.
      */
     fun decode(inputBytes: InputStream, outputPixels: OutputStream, lines: Int) {
         decodeLines(inputBytes, lines) { bytes, offset, length, _ -> outputPixels.write(bytes, offset, length) }
