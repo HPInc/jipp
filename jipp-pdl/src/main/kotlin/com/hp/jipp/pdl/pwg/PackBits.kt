@@ -227,15 +227,22 @@ class PackBits(
     ) {
         val needsReplay = writer.hasConsumer && count > 1
         val encodedLine = if (needsReplay && !inputBytes.markSupported()) ReplayBuffer() else null
-        if (needsReplay && encodedLine == null) inputBytes.mark(Int.MAX_VALUE)
-        decodeLine(encodedLine?.let { TeeInputStream(inputBytes, it) } ?: inputBytes, writer, lineSize, pixel)
         if (encodedLine != null) {
+            decodeLine(TeeInputStream(inputBytes, encodedLine), writer, lineSize, pixel)
             for (i in 1 until count) decodeLine(encodedLine.inputStream(), writer, lineSize, pixel)
         } else if (needsReplay) {
-            for (i in 1 until count) {
-                inputBytes.reset()
+            inputBytes.mark(Int.MAX_VALUE)
+            try {
                 decodeLine(inputBytes, writer, lineSize, pixel)
+                for (i in 1 until count) {
+                    inputBytes.reset()
+                    decodeLine(inputBytes, writer, lineSize, pixel)
+                }
+            } finally {
+                inputBytes.mark(0)
             }
+        } else {
+            decodeLine(inputBytes, writer, lineSize, pixel)
         }
     }
 
