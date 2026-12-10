@@ -4,6 +4,9 @@
 package com.hp.jipp.pdl.pwg
 
 import com.hp.jipp.pdl.pwg.PwgSettings.Companion.BITS_PER_BYTE
+import com.hp.jipp.pdl.util.TeeInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -180,7 +183,7 @@ class PackBits(
      * Read PackBits-encoded [inputBytes] into pixels in the OutputStream until [lines] have been reached.
      */
     fun decode(inputBytes: InputStream, outputPixels: OutputStream, lines: Int) {
-        decodeLines(inputBytes, lines) { outputPixels.write(it) }
+        decodeLines(inputBytes, lines) { bytes, offset, length, _ -> outputPixels.write(bytes, offset, length) }
     }
 
     /**
@@ -192,26 +195,94 @@ class PackBits(
     }
 
     /**
-     * Decode [lines] from [inputBytes], passing each decoded line (including repeats) to [onLine]. The same
-     * line buffer is reused for every call. If [onLine] is null, lines are validated but not stored.
+     * Decode [lines] from [inputBytes] in bounded chunks. A chunk never spans two lines, and the final chunk of
+     * each line is marked with [onBytes]'s end-of-line argument. If [onBytes] is null, lines are validated only.
+     * Repeated lines are decoded again from their encoded bytes rather than retained as decoded lines.
      */
-    internal fun decodeLines(inputBytes: InputStream, lines: Int, onLine: ((ByteArray) -> Unit)?) {
+    internal fun decodeLines(
+        inputBytes: InputStream,
+        lines: Int,
+        onBytes: ((ByteArray, Int, Int, Boolean) -> Unit)?
+    ) {
         val lineSize = lineSize()
-        // Only allocate when at least one line will be decoded, so requesting no lines costs no memory
-        val line = if (onLine != null && lines > 0) ByteArray(lineSize) else null
+        val writer = ChunkWriter(if (lines > 0) onBytes else null)
         val pixel = ByteArray(bytesPerPixel)
         var linesWritten = 0L
         while (linesWritten < lines) {
             val lineRepeat = inputBytes.read()
             if (lineRepeat == -1) throw IOException("Too few lines (read $linesWritten, expected $lines)")
-            decodeLine(inputBytes, line, lineSize, pixel)
             val count = lineRepeat + 1
-            if (onLine != null && line != null) {
-                for (i in 0 until count) onLine(line)
-            }
+            decodeRepeatedLine(inputBytes, writer, lineSize, pixel, count)
             linesWritten += count
         }
         if (linesWritten > lines) throw IOException("Too many lines (read $linesWritten, expected $lines)")
+    }
+
+    private fun decodeRepeatedLine(
+        inputBytes: InputStream,
+        writer: ChunkWriter,
+        lineSize: Int,
+        pixel: ByteArray,
+        count: Int
+    ) {
+        val needsReplay = writer.hasConsumer && count > 1
+        val encodedLine = if (needsReplay && !inputBytes.markSupported()) ReplayBuffer() else null
+        if (needsReplay && encodedLine == null) inputBytes.mark(Int.MAX_VALUE)
+        decodeLine(encodedLine?.let { TeeInputStream(inputBytes, it) } ?: inputBytes, writer, lineSize, pixel)
+        if (encodedLine != null) {
+            for (i in 1 until count) decodeLine(encodedLine.inputStream(), writer, lineSize, pixel)
+        } else if (needsReplay) {
+            for (i in 1 until count) {
+                inputBytes.reset()
+                decodeLine(inputBytes, writer, lineSize, pixel)
+            }
+        }
+    }
+
+    /** Buffers decoded output in fixed-size chunks before passing them to a consumer. */
+    private class ChunkWriter(private val onBytes: ((ByteArray, Int, Int, Boolean) -> Unit)?) {
+        val hasConsumer: Boolean get() = onBytes != null
+        private val buffer = if (onBytes != null) ByteArray(CHUNK_SIZE) else null
+        private var used = 0
+
+        fun write(bytes: ByteArray) {
+            val chunk = buffer ?: return
+            var offset = 0
+            while (offset < bytes.size) {
+                val length = minOf(bytes.size - offset, chunk.size - used)
+                bytes.copyInto(chunk, used, offset, offset + length)
+                used += length
+                offset += length
+                if (used == chunk.size) flush(endOfLine = false)
+            }
+        }
+
+        fun fill(value: Byte, count: Int) {
+            val chunk = buffer ?: return
+            var remaining = count
+            while (remaining > 0) {
+                val length = minOf(remaining, chunk.size - used)
+                chunk.fill(value, used, used + length)
+                used += length
+                remaining -= length
+                if (used == chunk.size) flush(endOfLine = false)
+            }
+        }
+
+        fun endLine() {
+            flush(endOfLine = true)
+        }
+
+        private fun flush(endOfLine: Boolean) {
+            val chunk = buffer
+            if (chunk != null && (used > 0 || endOfLine)) onBytes?.invoke(chunk, 0, used, endOfLine)
+            used = 0
+        }
+    }
+
+    /** Captures a line only when its input stream cannot be reset for repeated-line decoding. */
+    private class ReplayBuffer : ByteArrayOutputStream() {
+        fun inputStream(): InputStream = ByteArrayInputStream(buf, 0, count)
     }
 
     /** Return the decoded size of a line (BytesPerLine per PWG 5102.4), throwing if it cannot be represented. */
@@ -223,38 +294,39 @@ class PackBits(
     }
 
     /**
-     * Decode a single line of exactly [lineSize] bytes into [line], or validate and discard it if [line] is null.
-     * Each group is checked against the remaining line length before any of its pixels are written.
+     * Decode a single line of exactly [lineSize] bytes to [writer]. Each group is checked against the
+     * remaining line length before any of its pixels are written.
      */
-    private fun decodeLine(bytes: InputStream, line: ByteArray?, lineSize: Int, pixel: ByteArray) {
+    private fun decodeLine(bytes: InputStream, writer: ChunkWriter, lineSize: Int, pixel: ByteArray) {
         var pos = 0
         while (pos < lineSize) {
             val control = bytes.read()
             if (control == -1) throw IOException("EOF before EOL")
             if (control == MAX_GROUP) {
                 // Clear to end of line, fill with 0xFF (white) like CUPS does for common color spaces
-                line?.fill(WHITE_FILL.toByte(), pos, lineSize)
-                return
+                writer.fill(WHITE_FILL.toByte(), lineSize - pos)
+                break
             }
             val groupSize = groupCount(control).toLong() * pixel.size
             if (pos + groupSize > lineSize) {
                 throw IOException("Line too long; ${pos + groupSize} with max $lineSize")
             }
-            readGroup(bytes, line, pos, control, pixel)
+            readGroup(bytes, writer, control, pixel)
             pos += groupSize.toInt()
         }
+        writer.endLine()
     }
 
     /** Repeating (control < 128): control + 1 copies of one pixel. Otherwise 257 - control literal pixels. */
     private fun groupCount(control: Int) =
         if (control < MAX_GROUP) control + 1 else NON_REPEAT_SUBTRACT_FROM - control
 
-    /** Read the pixel group described by [control] into [line] at [pos], or discard it if [line] is null. */
-    private fun readGroup(bytes: InputStream, line: ByteArray?, pos: Int, control: Int, pixel: ByteArray) {
+    /** Read the pixel group described by [control], passing its decoded pixels to [writer]. */
+    private fun readGroup(bytes: InputStream, writer: ChunkWriter, control: Int, pixel: ByteArray) {
         val repeating = control < MAX_GROUP
         for (i in 0 until groupCount(control)) {
             if (i == 0 || !repeating) bytes.readFully(pixel)
-            line?.let { pixel.copyInto(it, pos + i * pixel.size) }
+            writer.write(pixel)
         }
     }
 
@@ -273,5 +345,6 @@ class PackBits(
         private const val MAX_LINE_REPEAT = 256
         private const val NON_REPEAT_SUBTRACT_FROM = 257
         private const val WHITE_FILL = 0xFF
+        private const val CHUNK_SIZE = 4096
     }
 }

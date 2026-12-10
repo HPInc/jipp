@@ -110,6 +110,71 @@ class PwgReaderTest {
         page.render(0, 0, ColorSpace.Rgb, ByteArray(0))
     }
 
+    @Test fun `decoding a wide line reads input before allocating its output`() {
+        try {
+            PackBits(24, 50_000_000).decode(ByteArrayInputStream(ByteArray(0)), ByteArrayOutputStream(), 1)
+            fail("Should have thrown")
+        } catch (e: IOException) {
+            // As anticipated
+        }
+    }
+
+    @Test fun `decoding a highly compressed wide line uses bounded memory`() {
+        val width = 50_000_000
+        val encoded = ByteArrayOutputStream()
+        encoded.write(0) // One line
+        repeat(width / 128) {
+            encoded.write(127)
+            encoded.write(byteArrayOf(1, 2, 3))
+        }
+        val sink = object : java.io.OutputStream() {
+            var bytesWritten = 0L
+
+            override fun write(byte: Int) {
+                bytesWritten++
+            }
+
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                bytesWritten += length
+            }
+        }
+
+        PackBits(24, width).decode(ByteArrayInputStream(encoded.toByteArray()), sink, 1)
+        assertEquals(150_000_000L, sink.bytesWritten)
+    }
+
+    @Test fun `wide lines decode in chunks across pixel and repeated-line boundaries`() {
+        val width = 2_000
+        val header = PwgHeader(
+            hwResolutionX = 300,
+            hwResolutionY = 300,
+            width = width,
+            height = 2,
+            bitsPerColor = BITS_PER_BYTE,
+            bitsPerPixel = BITS_PER_BYTE * 3,
+            colorSpace = PwgHeader.ColorSpace.Srgb
+        )
+        val inputPixels = ByteArray(width * 2 * 3)
+        for (i in inputPixels.indices step 3) {
+            inputPixels[i] = 1
+            inputPixels[i + 1] = 2
+            inputPixels[i + 2] = 3
+        }
+
+        val raster = ByteArrayOutputStream()
+        raster.write(PwgWriter.MAGIC_NUMBER)
+        header.write(raster)
+        header.packBits.encode(ByteArrayInputStream(inputPixels), raster)
+
+        val page = PwgReader(ByteArrayInputStream(raster.toByteArray())).readDocument().first()
+        val rendered = ByteArray(width * 2)
+        page.render(0, 2, ColorSpace.Grayscale, rendered)
+        val expected = ByteArrayOutputStream().also {
+            ColorSpace.Rgb.converter(ColorSpace.Grayscale)(byteArrayOf(1, 2, 3), 0, it)
+        }.toByteArray().single()
+        rendered.forEach { assertEquals(expected, it) }
+    }
+
     @Test fun `group exceeding the line is rejected before it is written`() {
         val output = ByteArrayOutputStream()
         output.write(PwgWriter.MAGIC_NUMBER)

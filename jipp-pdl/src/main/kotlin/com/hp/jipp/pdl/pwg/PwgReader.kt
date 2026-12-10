@@ -89,16 +89,21 @@ class PwgReader(inputStream: InputStream) : DataInputStream(inputStream) {
                 // Decode directly to the target byte array
                 header.packBits.decode(input, output, swathHeight)
             } else {
-                // Convert one decoded line at a time, avoiding any swath-sized intermediate buffer
+                // Convert chunks while carrying partial pixels across chunk boundaries
                 val inputColorSpace = header.colorSpace.toPdlColorSpace()
                 val inputBytesPerPixel = inputColorSpace.bytesPerPixel
                 val converter = inputColorSpace.converter(colorSpace)
-                header.packBits.decodeLines(input, swathHeight) { line ->
-                    var offset = 0
-                    while (offset + inputBytesPerPixel <= line.size) {
-                        converter(line, offset, output)
-                        offset += inputBytesPerPixel
+                val pixel = ByteArray(inputBytesPerPixel)
+                var pixelBytes = 0
+                header.packBits.decodeLines(input, swathHeight) { bytes, offset, length, endOfLine ->
+                    for (index in offset until offset + length) {
+                        pixel[pixelBytes++] = bytes[index]
+                        if (pixelBytes == inputBytesPerPixel) {
+                            converter(pixel, 0, output)
+                            pixelBytes = 0
+                        }
                     }
+                    if (endOfLine) pixelBytes = 0
                 }
             }
         }

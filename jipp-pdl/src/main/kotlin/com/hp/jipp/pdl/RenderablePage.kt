@@ -34,7 +34,7 @@ abstract class RenderablePage(
      * @throws ArithmeticException if the size cannot be represented as an [Int]
      */
     fun renderSize(swathHeight: Int, colorSpace: ColorSpace): Int =
-        Math.multiplyExact(Math.multiplyExact(widthPixels, colorSpace.bytesPerPixel), swathHeight)
+        Math.multiplyExact(Math.multiplyExact(widthPixels, swathHeight), colorSpace.bytesPerPixel)
 
     /** Return a version of this page, but rotated 180 degrees. */
     fun rotated() = let { parent ->
