@@ -3,6 +3,7 @@
 
 package com.hp.jipp.pdl.pwg
 
+import com.hp.jipp.pdl.pwg.PwgSettings.Companion.BITS_PER_BYTE
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -71,7 +72,7 @@ data class PwgHeader(
     }
 
     /** Number of bytes per line, always based on [width] and [bitsPerPixel]. */
-    val bytesPerLine: Int = ((bitsPerPixel * width + 7) / 8)
+    val bytesPerLine: Int = ((bitsPerPixel.toLong() * width + BITS_PER_BYTE - 1) / BITS_PER_BYTE).toInt()
 
     /** Number of colors supported. */
     val numColors: Int = bitsPerPixel / bitsPerColor
@@ -333,11 +334,17 @@ data class PwgHeader(
         const val WHITE = 0xFFFFFF
         private const val CSTRING_LENGTH = 64
 
+        /** Allowed BitsPerColor values (PWG 5102.4). */
+        private val VALID_BITS_PER_COLOR = setOf(1, 2, 4, 8, 16)
+
+        /** Maximum number of color components (Device15). */
+        private const val MAX_COLORS = 15
+
         /**
          * Read the input stream to construct a PwgHeader, throwing [IOException] if input data is invalid.
          *
          * The input stream MUST contain 1796 octets. It MAY contain invalid enums (which will be silently converted
-         * to default values).
+         * to default values). As required by PWG 5102.4, size-related fields are range checked before use.
          */
         @Suppress("ComplexMethod")
         fun read(input: InputStream): PwgHeader =
@@ -346,6 +353,8 @@ data class PwgHeader(
                 readCString().also {
                     if (it != PWG_RASTER_NAME) throw IOException("Header $it is not $PWG_RASTER_NAME")
                 }
+
+                val declaredBytesPerLine: Int
 
                 // Read everything parameter-by-parameter
                 PwgHeader(
@@ -369,10 +378,14 @@ data class PwgHeader(
                     width = readInt(),
                     height = readInt().also { skip(4) },
                     bitsPerColor = readInt().also {
-                        if (it <= 0) throw IOException("bitsPerColor must be greater than zero: $it")
+                        if (it !in VALID_BITS_PER_COLOR) {
+                            throw IOException("bitsPerColor must be one of $VALID_BITS_PER_COLOR: $it")
+                        }
                     },
                     bitsPerPixel = readInt().also {
-                        skip(4) // bytesPerLine (ignore)
+                        // Read the BytesPerLine field that follows BitsPerPixel; validateSize() checks it
+                        // against TRUNCATE((BitsPerPixel * Width + 7) / 8) once the header is built
+                        declaredBytesPerLine = readInt()
                     },
                     colorOrder = readValue(ColorOrder),
                     colorSpace = readValue(ColorSpace).also {
@@ -390,14 +403,41 @@ data class PwgHeader(
                     alternatePrimary = readInt(),
                     printQuality = readValue(PrintQuality).also { skip(20) },
                     vendorIdentifier = readInt(),
-                    vendorData = ByteArray(readInt()).also {
-                        read(it)
-                        skip(64L + (1088 - it.size))
-                    },
+                    vendorData = readVendorData(),
                     renderingIntent = readCString(),
                     pageSizeName = readCString()
-                )
+                ).also { it.validateSize(declaredBytesPerLine) }
             }
+
+        /** Read VendorLength and VendorData, validating the length (0-1088) before allocating. */
+        private fun DataInputStream.readVendorData(): ByteArray {
+            val length = readInt()
+            if (length !in 0..MAX_VENDOR_DATA_SIZE) {
+                throw IOException("Invalid vendorData length $length; must be 0..$MAX_VENDOR_DATA_SIZE")
+            }
+            return ByteArray(length).also {
+                readFully(it)
+                skipBytes(64 + MAX_VENDOR_DATA_SIZE - length)
+            }
+        }
+
+        /**
+         * Range check size-related fields as required by PWG 5102.4, so that later decoding cannot overflow
+         * or be driven by inconsistent values.
+         */
+        private fun PwgHeader.validateSize(declaredBytesPerLine: Int) {
+            // BytesPerLine = TRUNCATE((BitsPerPixel * Width + 7) / 8), computed without overflow
+            val expected = (bitsPerPixel.toLong() * width + BITS_PER_BYTE - 1) / BITS_PER_BYTE
+            val error = when {
+                width <= 0 || height <= 0 -> "Invalid page size ${width}x$height"
+                bitsPerPixel <= 0 || bitsPerPixel % bitsPerColor != 0 || bitsPerPixel / bitsPerColor > MAX_COLORS ->
+                    "Invalid bitsPerPixel $bitsPerPixel for bitsPerColor $bitsPerColor"
+                expected > Int.MAX_VALUE || declaredBytesPerLine.toLong() != expected ->
+                    "Invalid bytesPerLine $declaredBytesPerLine; expected $expected"
+                else -> null
+            }
+            error?.let { throw IOException(it) }
+        }
 
         /**
          * Write 0-bytes into the output string, [bytes] long.

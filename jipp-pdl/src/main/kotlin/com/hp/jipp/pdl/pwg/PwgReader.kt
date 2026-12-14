@@ -6,7 +6,6 @@ package com.hp.jipp.pdl.pwg
 import com.hp.jipp.pdl.ColorSpace
 import com.hp.jipp.pdl.RenderableDocument
 import com.hp.jipp.pdl.RenderablePage
-import com.hp.jipp.pdl.util.NullOutputStream
 import com.hp.jipp.pdl.util.TeeInputStream
 import com.hp.jipp.pdl.util.WrappedByteArrayOutputStream
 import com.hp.jipp.util.toHexString
@@ -71,8 +70,8 @@ class PwgReader(inputStream: InputStream) : DataInputStream(inputStream) {
 
         private fun readPwgPage(header: PwgHeader, input: InputStream): PwgPage {
             val pageBytes = ByteArrayOutputStream()
-            // Decode and throw away input
-            header.packBits.decode(TeeInputStream(input, pageBytes), NullOutputStream, header.height)
+            // Validate the encoded page while keeping only its compressed bytes; nothing is decompressed here
+            header.packBits.skip(TeeInputStream(input, pageBytes), header.height)
             return PwgPage(header, pageBytes.toByteArray())
         }
     }
@@ -84,18 +83,28 @@ class PwgReader(inputStream: InputStream) : DataInputStream(inputStream) {
 
         override fun render(yOffset: Int, swathHeight: Int, colorSpace: ColorSpace, byteArray: ByteArray) {
             val input = ByteArrayInputStream(pageBytes)
-            header.packBits.decode(input, NullOutputStream, yOffset)
+            header.packBits.skip(input, yOffset)
+            val output = WrappedByteArrayOutputStream(byteArray)
             if (PwgHeader.ColorSpace.from(colorSpace) == header.colorSpace) {
                 // Decode directly to the target byte array
-                header.packBits.decode(input, WrappedByteArrayOutputStream(byteArray), swathHeight)
+                header.packBits.decode(input, output, swathHeight)
             } else {
-                // Decode into an intermediate buffer, then convert
-                val pixelOutput = ByteArrayOutputStream()
-                header.packBits.decode(input, pixelOutput, swathHeight)
-                header.colorSpace.toPdlColorSpace().convert(
-                    ByteArrayInputStream(pixelOutput.toByteArray()),
-                    WrappedByteArrayOutputStream(byteArray), colorSpace
-                )
+                // Convert chunks while carrying partial pixels across chunk boundaries
+                val inputColorSpace = header.colorSpace.toPdlColorSpace()
+                val inputBytesPerPixel = inputColorSpace.bytesPerPixel
+                val converter = inputColorSpace.converter(colorSpace)
+                val pixel = ByteArray(inputBytesPerPixel)
+                var pixelBytes = 0
+                header.packBits.decodeLines(input, swathHeight) { bytes, offset, length, endOfLine ->
+                    for (index in offset until offset + length) {
+                        pixel[pixelBytes++] = bytes[index]
+                        if (pixelBytes == inputBytesPerPixel) {
+                            converter(pixel, 0, output)
+                            pixelBytes = 0
+                        }
+                    }
+                    if (endOfLine) pixelBytes = 0
+                }
             }
         }
     }
