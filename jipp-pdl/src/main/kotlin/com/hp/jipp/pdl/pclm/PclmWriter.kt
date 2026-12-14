@@ -228,7 +228,10 @@ class PclmWriter(
         bytes: ByteArray?
     ): ByteArray {
         var renderBytes = bytes
-        val size = swath.height * widthPixels * settings.output.colorSpace.bytesPerPixel
+        val size = Math.multiplyExact(
+            Math.multiplyExact(swath.height, widthPixels),
+            settings.output.colorSpace.bytesPerPixel
+        )
         if (renderBytes?.size != size) {
             renderBytes = ByteArray(size)
         }

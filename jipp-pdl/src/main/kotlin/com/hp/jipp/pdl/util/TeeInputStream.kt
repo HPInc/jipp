@@ -15,7 +15,7 @@ class TeeInputStream(
 ) : InputStream() {
 
     override fun read() =
-        source.read().also { duplicate.write(it) }
+        source.read().also { if (it >= 0) duplicate.write(it) }
 
     override fun available() = source.available()
 
@@ -31,11 +31,11 @@ class TeeInputStream(
 
     override fun read(bytes: ByteArray, offset: Int, length: Int) =
         source.read(bytes, offset, length).also {
-            duplicate.write(bytes, offset, length)
+            // Only duplicate the bytes actually read
+            if (it > 0) duplicate.write(bytes, offset, it)
         }
 
-    override fun read(bytes: ByteArray) =
-        source.read(bytes).also { duplicate.write(bytes) }
+    override fun read(bytes: ByteArray) = read(bytes, 0, bytes.size)
 
     override fun reset() {
         source.reset()
