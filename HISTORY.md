@@ -1,5 +1,17 @@
 # History of Changes
 
+## 0.7.19-beta1
+
+* Improved rendering performance by bulk-extracting pixel data (#221)
+* JIPP crashes on negative IPP value length during packet parsing (#222)
+* Upgraded CircleCI config from v2.0 to v2.1 (#226)
+* Fix for CWE-674 nesting depth in collection (#227)
+* Bits per color exception — Divide By Zero (#228)
+* Fixed datatype for finishing-col-default (#229)
+* Fix detekt build failure (#232)
+* Cyber issues reported on JIPP (#224)
+* Changes for IPP registrations 2026-05-07 (#234)
+
 ## 0.7.18
 
 * Address changes in IPP registrations release 2025-10-31 (#215)
